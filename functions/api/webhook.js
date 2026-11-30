@@ -7,6 +7,16 @@
 //
 // Env necessaria (ja configurada no projeto Cloudflare Pages, nao commitar):
 //   RESEND_API_KEY
+//
+// Autenticacao (opcional por compatibilidade):
+//   WEBHOOK_SECRET
+//   - Se estiver definido, a URL do webhook DEVE incluir ?secret=<valor>; sem o
+//     parametro, ou com valor errado, responde 401 {"error":"unauthorized"} antes
+//     de ler o corpo e sem chamar o Resend.
+//   - Se NAO estiver definido, o endpoint continua aceitando qualquer chamada
+//     (comportamento anterior), para nao derrubar o webhook em producao.
+//   TODO (Kevin): definir WEBHOOK_SECRET no Cloudflare Pages e acrescentar
+//   ?secret=<valor> na URL cadastrada na plataforma que chama o webhook.
 
 const EMAIL_HTML = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -399,8 +409,27 @@ function json(body, status) {
   });
 }
 
+async function sha256(text) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+// Compara os SHA-256 dos dois valores (tamanho fixo, sem curto-circuito).
+async function secretsMatch(provided, expected) {
+  const [a, b] = await Promise.all([sha256(provided), sha256(expected)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
+
+  if (env.WEBHOOK_SECRET) {
+    const provided = new URL(request.url).searchParams.get("secret") || "";
+    if (!(await secretsMatch(provided, env.WEBHOOK_SECRET))) {
+      return json({ error: "unauthorized" }, 401);
+    }
+  }
 
   try {
     const body = await request.json();

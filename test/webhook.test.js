@@ -3,10 +3,10 @@ import { onRequestGet, onRequestPost } from '../functions/api/webhook.js'
 
 const env = { RESEND_API_KEY: 're_test_key' }
 
-const call = (body, e = env) =>
+const call = (body, e = env, query = '') =>
   onRequestPost({
     env: e,
-    request: new Request('https://bussola.example/api/webhook', {
+    request: new Request(`https://bussola.example/api/webhook${query}`, {
       method: 'POST',
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
@@ -123,12 +123,47 @@ describe('failures', () => {
   })
 })
 
-// Documents the current behaviour: the endpoint has no secret or signature check, so anyone who
-// knows the URL can make it send the welcome email to any address.
-describe('KNOWN GAP: no authentication', () => {
-  it('sends the email without any secret or signature', async () => {
-    const res = await call({ event: 'approved_purchase', customer: { email: 'qualquer@pessoa.com' } })
+describe('webhook secret', () => {
+  const payload = { event: 'approved_purchase', customer: { email: 'qualquer@pessoa.com' } }
+  const withSecret = { ...env, WEBHOOK_SECRET: 's3gredo-de-teste' }
+
+  it('accepts calls when WEBHOOK_SECRET is not configured (compatibility)', async () => {
+    const res = await call(payload)
     expect(res.status).toBe(200)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect((await call(payload, { ...env, WEBHOOK_SECRET: '' })).status).toBe(200)
+  })
+
+  it('returns 401 without the secret and never calls Resend', async () => {
+    const res = await call(payload, withSecret)
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['?secret=errado', '?secret=', '?secret=s3gredo-de-teste-', '?secret=s3gredo-de-test', '?other=s3gredo-de-teste'])(
+    'returns 401 for %s and never calls Resend',
+    async (query) => {
+      const res = await call(payload, withSecret, query)
+      expect(res.status).toBe(401)
+      expect(await res.json()).toEqual({ error: 'unauthorized' })
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('returns 401 before reading the body (even if the body is not JSON)', async () => {
+    expect((await call('nao-e-json', withSecret)).status).toBe(401)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('accepts the right secret and sends the email', async () => {
+    const res = await call(payload, withSecret, '?secret=s3gredo-de-teste')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true, id: 'email_1' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps answering GET with 405', async () => {
+    expect((await onRequestGet()).status).toBe(405)
   })
 })
